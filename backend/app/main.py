@@ -8,18 +8,26 @@ import traceback
 from pydantic import BaseModel
 from app.database import get_db_connection
 from fastapi.middleware.cors import CORSMiddleware
-
+from app.vector_db.chroma_store import search_trip_memories,store_trip_memory
 
 import os
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import types,errors
+import ollama
 
 load_dotenv()
 client = genai.Client(
     api_key = os.getenv("GEMINI_API_KEY")
 )
-MODEL_NAME = "gemini-3.6-flash"
+GEMINI_MODEL = "gemini-3.8-flash"
+
+# Ollama configuration
+OLLAMA_MODEL = "llama3.2"
+
+ollama_client = ollama.Client(
+    host="http://localhost:11434"
+)
 
 
 #These are Python type hints. They help specify what type of data a variable or field should accept.
@@ -60,6 +68,47 @@ class ChatMessage(BaseModel):
     
 class ChatRequest(BaseModel):
     messages : List[ChatMessage]
+    
+#Model Selection
+
+def generate_ai_response(prompt):
+    # STEP 1: Try Gemini first
+    try:
+        print("Using Gemini...")
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt
+        )
+        if response and response.text:
+            print("Gemini response successful")
+            return response.text
+        raise ValueError("Gemini returned an empty response")
+    except errors.APIError as e:
+        # Switch provider for temporary API errors
+        if e.code in [429, 500, 502, 503, 504]:
+            print(f"Gemini error {e.code}: Switching to Ollama...")
+        else:
+            raise
+    # STEP 2: Fallback to Ollama
+    try:
+        print("Using Ollama fallback...")
+        response = ollama_client.chat(
+            model=OLLAMA_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        )
+        answer = response.message.content
+        print("Ollama response successful")
+        return answer
+    except Exception as e:
+        print(f"Ollama error: {str(e)}")
+        raise RuntimeError(
+            "Both Gemini and Ollama are currently unavailable."
+        )
 
 
     
@@ -110,6 +159,17 @@ async def add_trip(
             
         #6. Save all changed
         connection.commit()
+        
+        #7. Store trip memory in ChromaDB
+        try:
+            store_trip_memory(
+                trip_id=trip_id,
+                place_name=place_name,
+                notes=notes or ""
+            )
+            print("Trip successfully stored in ChromaDB!")
+        except Exception as e:
+            print("ChromaDB storage error:", str(e))
         return {
             "message" : "Trip added Sucessfully",
             "trip_id" : trip_id,
@@ -141,37 +201,7 @@ async def add_trip(
         if connection:
             connection.close()
             
-
-
-# def add_trip(trip:Trip):
-#     try:
-#         connection = get_db_connection()
-#         cursor =connection.cursor()
-#         query = """INSERT INTO trips(place_name, image_path, notes) VALUES (%s, %s, %s)"""
-#         values=(
-#             trip.place_name,
-#             trip.image_path,
-#             trip.notes
-#         )
-#         cursor.execute(query,values)
-#         trip_id = cursor.lastrowid
-        
-#         for exp in trip.expenses:
-#             cursor.execute(""" INSERT INTO trip_expenses(trips_id,expense_name,expense_amount) VALUES (%s,%s,%s) """,
-#                            (trip_id,exp.expense_name,exp.expense_amount))
-#         connection.commit()
-#         cursor.close()
-#         connection.close()
-#         return {
-#             "message" : "Trip added sucessfully",
-#             "trip_id" : trip_id
-#         }
-#     except Exception as e:
-#         print("Error while adding trip", e)
-#         raise
-   
-        
-        
+            
 #image display
 app.mount("/uploads", StaticFiles(directory="uploads"),name="uploads")
 
@@ -223,38 +253,73 @@ Keep response friendly, helpful and easy to understand.
 """
 
 @app.post('/chat')
-async def chat(request : ChatRequest):
-    try: 
-        #1.Conver conversation history into gemini format
-        contents = [
-            types.Content( role = "user" if message.role == "user" else "model",
-                          parts = [
-                              types.Part.from_text(text=message.content)
-                          ]
-                          )
-            for message in request.messages
-        ]
-        
-        #2. Call Gemini API
-        response = await client.aio.models.generate_content(
-            model = MODEL_NAME,
-            contents = contents,
-            config = types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature = 0.7
-            )
+async def chat(request: ChatRequest):
+    try:
+        # 1. Get the latest user question
+        user_question = next(
+            (message.content for message in reversed(request.messages)
+             if message.role == "user"),
+            None
         )
-        
-        #3.Extract AI  response:
+
+        if not user_question:
+            raise HTTPException(
+                status_code=400,
+                detail="No user message found"
+            )
+
+        # 2. Retrieve matching trip memories from ChromaDB
+        memories = search_trip_memories(user_question)
+
+        # 3. Prepare retrieved memory context
+        memory_context = "\n".join(memories) if memories else "No saved trip memories found."
+
+        # 4. Prepare conversation history
+        conversation_history = "\n".join(
+            f"{message.role}: {message.content}"
+            for message in request.messages
+        )
+
+        # 5. Build RAG prompt
+        prompt = f"""
+{SYSTEM_PROMPT}
+
+You have access to the user's saved travel memories.
+
+IMPORTANT INSTRUCTIONS:
+- Use relevant saved trip memories naturally while answering.
+- Never start responses with phrases like "Based on your saved memories",
+  "According to your trip records", or "I found in your memories".
+- Talk naturally, like a friendly travel companion who remembers the user's experiences.
+- Do not invent personal experiences, places or activities.
+- If the information is unavailable, casually say you don't remember that particular detail.
+- For general travel questions, answer normally using your travel knowledge.
+- Keep responses warm, friendly, short and conversational.
+
+SAVED TRIP MEMORIES:
+{memory_context}
+
+CONVERSATION HISTORY:
+{conversation_history}
+
+Answer the latest user question.
+"""
+
+        # 6. Generate AI response
+        response = generate_ai_response(prompt)
+
         return {
-            "reply" : response.text
+            "reply": response
         }
+
+    except HTTPException:
+        raise
+
     except Exception as e:
-        print("Gemini API Error", str(e))
-        
+        print("Chat API Error:", str(e))
         raise HTTPException(
-            status_code = 502,
-            detail=f"Gemini API Error: {str(e)}"
+            status_code=502,
+            detail=f"Chat API Error: {str(e)}"
         )
         
 

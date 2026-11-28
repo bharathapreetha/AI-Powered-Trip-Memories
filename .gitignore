@@ -47,3 +47,5 @@ backend/uploads/*
 .DS_Store
 Thumbs.db
 
+chroma_data/
+
