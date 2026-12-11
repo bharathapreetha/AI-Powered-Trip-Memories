@@ -8,7 +8,7 @@ import traceback
 from pydantic import BaseModel
 from app.database import get_db_connection
 from fastapi.middleware.cors import CORSMiddleware
-from app.vector_db.chroma_store import search_trip_memories,store_trip_memory
+from app.vector_db.chroma_store import search_trip_memories,store_trip_memory,delete_trip_memory
 
 import os
 from dotenv import load_dotenv
@@ -250,6 +250,17 @@ Help users:
 -Organize and recall their travel experiences.
 
 Keep response friendly, helpful and easy to understand.
+
+CONVERSATION RULES:
+- Maintain continuity with the previous conversation.
+- Understand follow-up questions using conversation history.
+- If the user acknowledges your previous answer,
+  respond naturally without treating it as a new trip question.
+- Do not contradict facts already established by retrieved trip memories.
+- Previous assistant responses are conversational context,
+  not proof that a trip or activity actually happened.
+- Never invent personal travel experiences.
+
 """
 
 @app.post('/chat')
@@ -268,53 +279,54 @@ async def chat(request: ChatRequest):
                 detail="No user message found"
             )
 
-        # 2. Retrieve matching trip memories from ChromaDB
-        memories = search_trip_memories(user_question)
-
-        # 3. Prepare retrieved memory context
-        memory_context = "\n".join(memories) if memories else "No saved trip memories found."
-
-        # 4. Prepare conversation history
+       # 2. Prepare conversation history
         conversation_history = "\n".join(
             f"{message.role}: {message.content}"
             for message in request.messages
         )
 
+        # 3. Rewrite the latest question using conversation context
+        search_query = rewrite_user_query(
+            user_question,
+            conversation_history
+        )
+
+        # 4. Retrieve memories only when needed
+        if search_query == "NO_SEARCH":
+            memories = []
+        else:
+            memories = search_trip_memories(search_query)
+
+        memory_context = "\n".join(memories) if memories else "No new trip memories retrieved."
+
         # 5. Build RAG prompt
         prompt = f"""
-{SYSTEM_PROMPT}
+            {SYSTEM_PROMPT}
 
-You have access to the user's saved travel memories.
+            You have access to the user's saved travel memories.
 
-IMPORTANT INSTRUCTIONS:
-- Use relevant saved trip memories naturally while answering.
-- Never start responses with phrases like "Based on your saved memories",
-  "According to your trip records", or "I found in your memories".
-- Talk naturally, like a friendly travel companion who remembers the user's experiences.
-- Do not invent personal experiences, places or activities.
-- If the information is unavailable, casually say you don't remember that particular detail.
-- For general travel questions, answer normally using your travel knowledge.
-- Keep responses warm, friendly, short and conversational.
-
-SAVED TRIP MEMORIES:
-{memory_context}
-
-CONVERSATION HISTORY:
-{conversation_history}
-
-Answer the latest user question.
-"""
-
+            IMPORTANT INSTRUCTIONS:
+            - Use relevant saved trip memories naturally while answering.
+            - Never start responses with phrases like "Based on your saved memories",
+            "According to your trip records", or "I found in your memories".
+            - Talk naturally, like a friendly travel companion who remembers the user's experiences.
+            - Do not invent personal experiences, places or activities.
+            - If the information is unavailable, casually say you don't remember that particular detail.
+            - For general travel questions, answer normally using your travel knowledge.
+            - Keep responses warm, friendly, short and conversational.
+            SAVED TRIP MEMORIES:
+            {memory_context}
+            CONVERSATION HISTORY:
+            {conversation_history}
+            Answer the latest user question.
+            """
         # 6. Generate AI response
         response = generate_ai_response(prompt)
-
         return {
             "reply": response
         }
-
     except HTTPException:
         raise
-
     except Exception as e:
         print("Chat API Error:", str(e))
         raise HTTPException(
@@ -322,6 +334,82 @@ Answer the latest user question.
             detail=f"Chat API Error: {str(e)}"
         )
         
+        
+#rewrite
+def rewrite_user_query(user_question, conversation_history):
+    prompt = f"""
+        You are a query rewriting assistant.
+        Your task is to understand the latest user message
+        using the previous conversation.
+        CONVERSATION:
+        {conversation_history}
+        LATEST USER MESSAGE:
+        {user_question}
+        RULES:
+        - Rewrite the latest message as a standalone search query.
+        - Resolve references such as it, there, that and those.
+        - Preserve the destination and activity mentioned earlier.
+        - If the message is just an acknowledgement or greeting,
+        return exactly: NO_SEARCH
+        - Do not invent any travel details.
+        - Return only the rewritten query or NO_SEARCH.
+        """
+    return generate_ai_response(prompt).strip()
 
-    
+
+#Delete Trip data - Chroma and Mysql
+@app.delete("/trips/{trip_id}")
+def delete_trip(trip_id: int):
+    connection = get_db_connection()
+    cursor = connection.cursor()
+    try:
+        # Check whether trip exists
+        cursor.execute(
+            "SELECT id, place_name, notes FROM trips WHERE id = %s",
+            (trip_id,)
+        )
+        trip = cursor.fetchone()
+        if not trip:
+            raise HTTPException(
+                status_code=404,
+                detail="Trip not found"
+            )
+        # Remove trip from ChromaDB first
+        delete_trip_memory(trip_id)
+        try:
+            # Delete associated expenses
+            cursor.execute(
+                "DELETE FROM trip_expenses WHERE trips_id = %s",
+                (trip_id,)
+            )
+            # Delete trip from MySQL
+            cursor.execute(
+                "DELETE FROM trips WHERE id = %s",
+                (trip_id,)
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            # Restore vector memory if MySQL deletion fails
+            store_trip_memory(
+                trip_id,
+                trip["place_name"],
+                trip["notes"] or ""
+            )
+            raise
+        return {
+            "success": True,
+            "message": "Trip deleted successfully",
+            "trip_id": trip_id
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+    finally:
+        cursor.close()
+        connection.close()
     

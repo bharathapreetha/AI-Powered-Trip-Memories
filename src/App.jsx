@@ -33,6 +33,9 @@ function App() {
   const [expenseTitle , setExpenseTitle] = useState('')
   const [expenseAmount , setExpenseAmount] = useState('')
 
+  /** Delete Trip */
+  const [tripToDelete,setTripToDelete] = useState(null);
+
   /** Chat data */
   const [showChat, setShowChat] = useState(false)
 
@@ -157,6 +160,27 @@ function App() {
     }
   }
 
+
+  /** Handle delete trip */
+  const handleDeleteTrip  = async()=>{
+    try{
+        console.log("tripToDelete:", tripToDelete);
+        alert(`Delete ID: ${tripToDelete?.id}`);
+      await axios.delete(`http://127.0.0.1:8000/trips/${tripToDelete.id}`);
+      //Update UI after sucessfull delettion
+      setTrips((prevTrips) => 
+      prevTrips.filter(
+        (trip)=> trip.id !== tripToDelete.id
+      ));
+
+      setTripToDelete(null);
+    }catch(err){
+      console.error("Error Deleting Trip", err);
+      alert("Failed to delete trip.Please Try again")
+    }
+  };
+
+
   return (
     <>
       <section id="center">
@@ -221,12 +245,89 @@ function App() {
           <div className="trip-list">
           {trips.map((trip) => ( 
             <div className="trip-set" key={trip.id}>
+              <button
+                className="delete-trip-btn"
+                title="Delete Trip"
+                onClick={(e) => {
+                  e.stopPropagation();
+                    setTripToDelete(trip)
+                }}
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4h8v2" />
+                  <path d="M19 6l-1 14H6L5 6" />
+                  <path d="M10 11v6" />
+                  <path d="M14 11v6" />
+                </svg>
+              </button>
               <img src={`http://127.0.0.1:8000/${trip.image_path}`} alt={trip.place_name} />
               <h2>{trip.place_name}</h2>
               <p>{trip.notes}</p>
+              
             </div>
           ))}
           </div>
+          {tripToDelete && (
+            <div className="delete-modal-overlay">
+              <div className="delete-modal">
+
+                <div className="delete-modal-icon">
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="28"
+                    height="28"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 6h18" />
+                    <path d="M8 6V4h8v2" />
+                    <path d="M19 6l-1 14H6L5 6" />
+                  </svg>
+                </div>
+
+                <h3>Delete Trip?</h3>
+
+                <p>
+                  Are you sure you want to delete your trip to
+                  <strong> {tripToDelete.place_name}</strong>?
+                  This action cannot be undone.
+                </p>
+
+                <div className="delete-modal-actions">
+                  <button
+                    className="cancel-delete-btn"
+                    onClick={() => setTripToDelete(null)}
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    className="confirm-delete-btn"
+                     onClick={handleDeleteTrip}
+                  >
+                    Delete
+                  </button>
+                </div>
+
+              </div>
+            </div>
+          )}
+
         </div>
       </section>
 

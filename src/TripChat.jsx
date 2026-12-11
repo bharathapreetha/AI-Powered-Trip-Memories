@@ -83,14 +83,12 @@ function TripChat(){
                         {msg.content}
                     </div>
                 ))}
-                
                  {loading && (
                     <div className="chat-message assistant">
                         Thinking... ✨
                     </div>
                 )}
             </div>
-
             <div className="chat-input-area">
                   <input type="text" placeholder="Ask about your trips..." value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
                         if (e.key === "Enter") sendMessage();
@@ -102,5 +100,4 @@ function TripChat(){
         </div>
     );
 }
-
 export default TripChat;

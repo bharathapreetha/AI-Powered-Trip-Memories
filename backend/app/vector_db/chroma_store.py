@@ -47,8 +47,8 @@ def store_trip_memory(trip_id,place_name,notes):
             "place_name":place_name
         }]
     )
-    
     # print(f"Trip memory stored: {place_name}")
+    
     
 #search trip memories
 def search_trip_memories(query,top_k=3):
@@ -65,6 +65,11 @@ def search_trip_memories(query,top_k=3):
     memories = results.get("documents" , [[]])[0]
    # print("Retrieved memories:", memories)
     return memories
+
+
+#Trip memory deletion
+def delete_trip_memory(trip_id : int):
+    collection.delete(ids=[f"trip_id_{trip_id}"])
 
     
     
